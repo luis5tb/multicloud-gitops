@@ -1,0 +1,5 @@
+apiVersion: v2
+name: openshift-virtualization-config
+description: Configure the OpenShift Virtualization operand through HyperConverged
+type: application
+version: 0.1.0

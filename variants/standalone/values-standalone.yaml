@@ -33,6 +33,14 @@ clusterGroup:
     acme-agent:
     praxis-proxy:
     lightspeed-hub:
+    openshift-cnv:
+      operatorGroup: true
+      targetNamespaces:
+        - openshift-cnv
+      labels:
+        openshift.io/cluster-monitoring: "true"
+      annotations:
+        argocd.argoproj.io/sync-options: Prune=confirm,Delete=confirm
   subscriptions:
     eso:
       name: openshift-external-secrets-operator
@@ -46,6 +54,13 @@ clusterGroup:
       name: rhbk-operator
       namespace: keycloak-system
       channel: stable-v26.4
+    openshift-virtualization:
+      name: kubevirt-hyperconverged
+      namespace: openshift-cnv
+      channel: stable
+      source: redhat-operators
+      sourceNamespace: openshift-marketplace
+      installPlanApproval: Automatic
   argoProjects:
     - hub
 
@@ -53,6 +68,11 @@ clusterGroup:
     - '/overrides/values-{{ $.Values.global.clusterPlatform }}.yaml'
 
   applications:
+    openshift-virtualization-config:
+      name: openshift-virtualization-config
+      namespace: openshift-cnv
+      argoProject: hub
+      path: charts/all/openshift-virtualization-config
     vault:
       name: vault
       namespace: vault

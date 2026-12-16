@@ -1,0 +1,5 @@
+# OLM installs the operator; this chart enables the VM platform it manages.
+hyperconverged:
+  # Optional HyperConverged spec overrides (for example infra/workloads
+  # nodePlacement). Keep cluster-specific settings in the variant values.
+  spec: {}

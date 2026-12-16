@@ -1,0 +1,10 @@
+apiVersion: hco.kubevirt.io/v1beta1
+kind: HyperConverged
+metadata:
+  name: kubevirt-hyperconverged
+  namespace: {{ .Release.Namespace }}
+  annotations:
+    # OLM installs this CRD asynchronously, outside this application.
+    argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true,Prune=confirm,Delete=confirm
+spec:
+{{- .Values.hyperconverged.spec | toYaml | nindent 2 }}

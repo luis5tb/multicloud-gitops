@@ -30,6 +30,16 @@ The goal for this pattern is to:
 * Securely manage secrets across the deployment.
 
 
+## OpenShift Virtualization
+
+The active `standalone` variant also deploys OpenShift Virtualization: the
+`kubevirt-hyperconverged` operator and its `HyperConverged` configuration in
+`openshift-cnv`. This enables the VM platform alongside the RCA/remediation
+applications; it does not create guest VMs. Hardware virtualization and suitable
+persistent storage must be available on the cluster. See the
+[virtualization deployment guide](charts/all/openshift-virtualization-config/README.md)
+for prerequisites, configuration, readiness checks, and a VM smoke test.
+
 ## Deployment
 
 Deploy from whatever branch carries this pattern's commits in your fork/remote
