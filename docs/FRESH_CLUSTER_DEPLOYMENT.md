@@ -265,7 +265,8 @@ Do not delete `Authentication/cluster`, the realm or the break-glass resources.
 ## 5. Create the MAS blueprint through the private management API
 
 First verify Keycloak is Ready, the `rca` import is Done, the secrets reconciler
-Job completed, and the MAS API/worker, Praxis and Ask Red Hat egress are ready.
+Job completed, and the MAS API/worker and Praxis are ready. The Ask Red Hat
+egress must also be ready if that agent is included.
 If the realm import raced Keycloak, use the healer/recovery steps in the
 [Keycloak README](../charts/all/keycloak-oidc/README.md#pre-flight-checklist-do-this-before-setting-openshiftoidcenabledtrue).
 No old realm or Mongo blueprint data is reused.
@@ -292,10 +293,22 @@ export ASK_REDHAT_EGRESS_URL=https://praxis-egress-ask-red-hat.praxis-proxy.svc:
 ./setup-mas-blueprint.sh multi-cluster
 ```
 
+For a Hub-only deployment with no Ask Red Hat dependency, use these commands
+**instead of** the two setup commands above (the same environment applies):
+
+```bash
+./setup-mas-blueprint.sh --dry-run --without-ask-redhat multi-cluster
+./setup-mas-blueprint.sh --without-ask-redhat multi-cluster
+```
+
+This skips registration and agent-card lookup of the omitted agent; it does
+not disable TLS verification or remove existing inventory/egress deployments.
+
 Use **`multi-cluster` even for this single target**: it selects the orchestrator
-with both Ask Red Hat and Hub investigation nodes. `multi-cluster-hitl` adds an
-unrelated pre-orchestrator approval gate. The Hub node must use the **Praxis public
-front door**, not the adapter's internal Service, and keep its bearer empty to
+with the Hub investigation node (and Ask Red Hat unless explicitly omitted).
+`multi-cluster-hitl` adds an unrelated pre-orchestrator approval gate. The Hub
+node must use the **Praxis public front door**, not the adapter's internal
+Service, and keep its bearer empty to
 forward the caller's Token A. MAS validates/fetches the agent cards when saving;
 repair upstream CA/card failures instead of bypassing TLS.
 
@@ -313,8 +326,8 @@ Inspect that response for the actual saved Hub/Ask Red Hat nodes, closed target
 list and HITL settings; do not accept an error JSON as a successful resolution.
 The script upserts same-named inventory resources and writes `/tmp/mas-blueprint.yaml`;
 run it in an isolated/trusted shell with `umask 077`. Do not publish its logs.
-Its printed follow-up examples are generic/legacy: use the exact host and indexed
-principal overrides below, **never** dev-mode authentication on inbound MAS A2A.
+Use the exact host and indexed principal overrides below, **never** dev-mode
+authentication on inbound MAS A2A.
 
 ## 6. Discover ACME's subject, activate MAS A2A, commit and push
 

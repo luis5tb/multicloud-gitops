@@ -1,7 +1,7 @@
 """Offline blueprint-structure checks for setup-mas-blueprint.sh.
 
 Uses the script's --dry-run mode (no MAS API calls, placeholder resource
-RIDs) to validate the emitted blueprint.save JSON payload in both modes:
+RIDs) to validate the emitted blueprint.save JSON payload:
 
 - default (no HUB_ADAPTER_A2A_URL): the post-Task-A non-investigation
   blueprint -- Ask Red Hat chain unchanged, no investigation node;
@@ -13,7 +13,9 @@ RIDs) to validate the emitted blueprint.save JSON payload in both modes:
   the script emits a notice that the adapter's fail-fast unknown-target
   message (its --allowed-targets flag) is the only spelling guard;
 - default (no HUB_ADAPTER_A2A_URL): byte-identical to the pre-CLUSTERS
-  blueprint.
+  blueprint;
+- hub-only mode: no Ask Red Hat registration, prompt, or graph references,
+  with the non-dry-run save path covered by a fake curl transport.
 """
 
 from __future__ import annotations
@@ -21,6 +23,8 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -30,14 +34,14 @@ SCRIPT = Path(__file__).resolve().parents[2] / "setup-mas-blueprint.sh"
 HUB_URL = "https://praxis-proxy.apps.example.com/a2a"
 
 
-def run_dry(blueprint_type="multi-cluster", **env):
+def run_dry(blueprint_type="multi-cluster", options=(), **env):
     """Run the script in --dry-run; return the parsed blueprint dict.
 
     Also records the raw stdout on ``run_dry.last_stdout`` for notice
     (stderr/stdout banner) assertions.
     """
     proc = subprocess.run(
-        [str(SCRIPT), "--dry-run", blueprint_type],
+        [str(SCRIPT), "--dry-run", *options, blueprint_type],
         capture_output=True,
         text=True,
         env={**os.environ, "KUBECONFIG": "/nonexistent", **env},
@@ -258,10 +262,6 @@ class SimpleType(unittest.TestCase):
         )
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class EgressGatewayBlueprint(unittest.TestCase):
     """ASK_REDHAT_EGRESS_URL: the Ask Red Hat node calls the praxis-proxy egress
     gateway (docs/EXTERNAL_IDP_EGRESS.md) -- base_url only, no stored card, in
@@ -285,3 +285,150 @@ class EgressGatewayBlueprint(unittest.TestCase):
     def test_default_calls_ask_red_hat_directly(self):
         cfg = self._ask_node(run_dry("multi-cluster", **self.CLEAN))
         self.assertEqual(cfg["base_url"], "https://access.stage.redhat.com/api/ask/v1/a2a")
+
+
+class HubOnlyBlueprint(unittest.TestCase):
+    ENV = {
+        "MAS_API_URL": "http://127.0.0.1:18002",
+        "HUB_ADAPTER_A2A_URL": HUB_URL,
+        "HUB_ADAPTER_CLUSTERS": "hub",
+        "ASK_REDHAT_EGRESS_URL": "https://unreachable.example.com/a2a",
+        "HUB_ADAPTER_HITL_MODE": "ask",
+        "MAS_API_INSECURE_TLS": "false",
+        "MAS_API_CA_BUNDLE": "",
+    }
+
+    def blueprint(self, blueprint_type="multi-cluster", **env):
+        return run_dry(
+            blueprint_type,
+            options=("--without-ask-redhat",),
+            **{**self.ENV, **env},
+        )
+
+    def test_no_ask_node_prompt_url_or_routing_references(self):
+        bp = self.blueprint()
+        raw = yaml.safe_dump(bp)
+        for forbidden in ("Ask Red Hat", "ask_red_hat", "unreachable.example.com"):
+            self.assertNotIn(forbidden, raw)
+        self.assertEqual(
+            [step["uid"] for step in bp["plan"]],
+            ["start", "orchestrate", "hub_investigate", "finalize"],
+        )
+        router = next(step for step in bp["plan"] if step["uid"] == "orchestrate")
+        self.assertEqual(router["after"], ["start", "hub_investigate"])
+        self.assertEqual(
+            router["branches"],
+            {"hub_investigate": "hub_investigate", "finalize": "finalize"},
+        )
+        # No branch, dependency, or node reference may be left dangling.
+        uids = {step["uid"] for step in bp["plan"]}
+        rids = {node["rid"] for node in bp["nodes"]}
+        for step in bp["plan"]:
+            self.assertIn(step["node"], rids)
+            after = step.get("after", [])
+            if isinstance(after, str):
+                after = [after]
+            self.assertTrue(set(after) <= uids)
+            self.assertTrue(set(step.get("branches", {}).values()) <= uids)
+
+    def test_hub_security_routing_approval_and_external_refs_preserved(self):
+        bp = self.blueprint(HUB_ADAPTER_TARGET_HEADER="X-Test-Cluster")
+        hub = next(node for node in bp["nodes"] if node["type"] == "a2a_agent_node")
+        self.assertEqual(hub["config"]["base_url"], HUB_URL)
+        self.assertIs(hub["config"]["verify_ssl"], True)
+        self.assertEqual(hub["config"]["bearer_token"], "")
+        self.assertEqual(hub["config"]["hitl_mode"], "ask")
+        orch = next(node for node in bp["nodes"] if node["type"] == "orchestrator_node")
+        self.assertEqual(orch["config"]["llm"], "$ref:dryrun-llm-rid")
+        prompt = orch["config"]["system_message"]
+        self.assertIn('data={"headers": {"X-Test-Cluster": "<cluster-id>"}}', prompt)
+        self.assertIn("complete list, there are no others: hub", prompt)
+        self.assertIn("until a human approves", prompt)
+        self.assertEqual(bp["conditions"][0]["rid"], "$ref:dryrun-router-condition-rid")
+
+    def test_hub_only_has_separate_router_name(self):
+        bp = self.blueprint()
+        orch = next(node for node in bp["nodes"] if node["type"] == "orchestrator_node")
+        self.assertEqual(orch["name"], "Hub-Only Cluster Router")
+        self.assertNotIn("Multi-Cluster Router", [node["name"] for node in bp["nodes"]])
+
+    def test_hitl_gate_remains_optional_and_wired(self):
+        bp = self.blueprint("multi-cluster-hitl")
+        router = next(step for step in bp["plan"] if step["uid"] == "orchestrate")
+        self.assertEqual(router["after"], ["hitl_gate", "hub_investigate"])
+        self.assertIn("hitl_gate", [step["uid"] for step in bp["plan"]])
+        self.assertNotIn("Ask Red Hat", yaml.safe_dump(bp))
+
+    def test_invalid_modes_fail_before_any_api_calls(self):
+        for blueprint_type, hub_url in (("simple", HUB_URL), ("multi-cluster", "")):
+            with self.subTest(blueprint_type=blueprint_type, hub_url=hub_url):
+                proc = subprocess.run(
+                    [str(SCRIPT), "--without-ask-redhat", blueprint_type],
+                    capture_output=True, text=True, timeout=10,
+                    env={**os.environ, **self.ENV, "HUB_ADAPTER_A2A_URL": hub_url},
+                )
+                self.assertNotEqual(proc.returncode, 0)
+                self.assertIn("requires an orchestrated blueprint and HUB_ADAPTER_A2A_URL", proc.stderr)
+                self.assertNotIn("Testing MAS API connectivity", proc.stdout)
+
+    def test_live_path_skips_ask_inventory_and_saves_hub_only_blueprint(self):
+        # Fake only curl: exercise the real non-dry-run registration/save path.
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            trace = directory / "requests.jsonl"
+            curl = directory / "curl"
+            curl.write_text(f"#!{sys.executable}\n" + r"""
+import json
+import os
+from pathlib import Path
+import sys
+args = sys.argv[1:]
+url = next(arg for arg in args if arg.startswith("http"))
+data = None
+for flag in ("--data-binary", "-d"):
+    if flag in args:
+        value = args[args.index(flag) + 1]
+        data = json.loads(sys.stdin.read() if value == "@-" else value)
+with Path(os.environ["MAS_TEST_TRACE"]).open("a") as output:
+    output.write(json.dumps({"url": url, "data": data, "insecure": "--insecure" in args}) + "\n")
+if url.endswith("/api/health/"):
+    print(json.dumps({"status": "ok"}))
+elif url.endswith("/api/resources/resource.save"):
+    print(json.dumps({"rid": "test-" + data["name"].replace(" ", "-")}))
+elif url.endswith("/api/blueprints/blueprint.save"):
+    print(json.dumps({"blueprint_id": "test-hub-only-blueprint"}))
+else:
+    sys.exit("Unexpected request: " + url)
+""")
+            curl.chmod(0o700)
+            proc = subprocess.run(
+                [str(SCRIPT), "multi-cluster", "--without-ask-redhat"],
+                capture_output=True, text=True, timeout=30,
+                env={
+                    **os.environ, **self.ENV,
+                    "PATH": str(directory) + os.pathsep + os.environ["PATH"],
+                    "MAS_TEST_TRACE": str(trace), "MAS_TOKEN": "dev-token",
+                    "LLM_PROVIDER": "vertex", "VERTEX_PROJECT": "test-project",
+                },
+            )
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            calls = [json.loads(line) for line in trace.read_text().splitlines()]
+            self.assertEqual(len(calls), 6)  # health, LLM, router, condition, hub, save
+            self.assertFalse(any(call["insecure"] for call in calls))
+            resources = [call["data"] for call in calls if call["url"].endswith("resource.save")]
+            self.assertNotIn("Ask Red Hat", [resource["name"] for resource in resources])
+            router = next(resource for resource in resources if resource["type"] == "orchestrator_node")
+            self.assertEqual(router["name"], "Hub-Only Cluster Router")
+            self.assertNotIn("Ask Red Hat", router["config"]["system_message"])
+            hub = next(resource for resource in resources if resource["type"] == "a2a_agent_node")
+            self.assertEqual(hub["config"]["base_url"], HUB_URL)
+            self.assertIs(hub["config"]["verify_ssl"], True)
+            self.assertEqual(hub["config"]["bearer_token"], "")
+            self.assertEqual(hub["config"]["hitl_mode"], "ask")
+            saved = yaml.safe_load(calls[-1]["data"]["blueprintRaw"])
+            self.assertNotIn("Ask Red Hat", yaml.safe_dump(saved))
+            self.assertIn("Blueprint ID: test-hub-only-blueprint", proc.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()

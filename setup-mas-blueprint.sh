@@ -21,13 +21,19 @@
 #   export LITELLM_API_KEY="your-key"
 #   export LITELLM_API_BASE="https://maas-rhdp.apps.maas.redhatworkshops.io/v1"
 #   export LITELLM_MODEL="gpt-oss-20b"
-#   ./setup-mas-blueprint.sh [--dry-run] [simple|multi-cluster|multi-cluster-hitl]
+#   ./setup-mas-blueprint.sh [--dry-run] [--without-ask-redhat] [simple|multi-cluster|multi-cluster-hitl]
 #
 # --dry-run skips all MAS API calls (connectivity check, resource
 # registration, blueprint save), emits the blueprint it WOULD save as the
 # exact blueprint.save JSON payload (with placeholder resource RIDs), and
 # exits 0. Useful for validating blueprint structure in tests and in the G3
 # cutover runbook before touching live inventory.
+#
+# --without-ask-redhat creates a hub-only orchestrated blueprint: no Ask Red
+# Hat inventory registration, node, routing references, or agent-card lookup.
+# Requires multi-cluster (or multi-cluster-hitl) and HUB_ADAPTER_A2A_URL.
+# Existing inventory/blueprints are not deleted; a separate orchestrator resource
+# name prevents the hub-only prompt from changing the default router's prompt.
 #
 # Hub-adapter investigation node (Task B / PLAN-lightspeed-hub-migration.md
 # M2-M4 boundary; see docs/LIGHTSPEED_HUB_ADAPTER_DESIGN.md §11 "Blueprint
@@ -94,12 +100,29 @@
 
 set -e
 
-# --dry-run: emit the blueprint.save payload without touching the MAS API.
+# Parse options before any API calls; flags may appear before or after the type.
 DRY_RUN=false
-if [ "${1:-}" == "--dry-run" ]; then
-  DRY_RUN=true
-  shift
-fi
+ASK_REDHAT_ENABLED=true
+BLUEPRINT_TYPE=""
+for arg in "$@"; do
+  case "$arg" in
+    --dry-run) DRY_RUN=true ;;
+    --without-ask-redhat) ASK_REDHAT_ENABLED=false ;;
+    --help|-h)
+      echo "Usage: $0 [--dry-run] [--without-ask-redhat] [simple|multi-cluster|multi-cluster-hitl]"
+      exit 0
+      ;;
+    --*) echo "❌ Unknown option '$arg'" >&2; exit 1 ;;
+    *)
+      if [ -n "$BLUEPRINT_TYPE" ]; then
+        echo "❌ Only one blueprint type may be supplied" >&2
+        exit 1
+      fi
+      BLUEPRINT_TYPE="$arg"
+      ;;
+  esac
+done
+BLUEPRINT_TYPE="${BLUEPRINT_TYPE:-simple}"
 
 # Configuration
 export KUBECONFIG="${KUBECONFIG:-$HOME/gitops.kubeconfig}"
@@ -208,7 +231,6 @@ HUB_ADAPTER_CLUSTERS_LIST="$(printf '%s' "$HUB_ADAPTER_CLUSTERS" | tr -d ' ' | s
 # prompt can vary with HUB_ADAPTER_ENABLED. The hub-adapter node is only
 # wired into orchestrated (multi-cluster) blueprints; the `simple` type has
 # no orchestrator to route to it (the URL is then ignored, with a notice).
-BLUEPRINT_TYPE="${1:-simple}"
 case "$BLUEPRINT_TYPE" in
   simple) IS_MULTI_CLUSTER=false ;;
   multi-cluster|multi-cluster-hitl) IS_MULTI_CLUSTER=true ;;
@@ -220,6 +242,19 @@ esac
 HUB_ADAPTER_ENABLED=false
 if [ -n "$HUB_ADAPTER_A2A_URL" ] && [ "$IS_MULTI_CLUSTER" == "true" ]; then
   HUB_ADAPTER_ENABLED=true
+fi
+
+if [ "$ASK_REDHAT_ENABLED" == "false" ] && [ "$HUB_ADAPTER_ENABLED" != "true" ]; then
+  echo "❌ --without-ask-redhat requires an orchestrated blueprint and HUB_ADAPTER_A2A_URL" >&2
+  exit 1
+fi
+ORCH_NAME="Multi-Cluster Router"
+BLUEPRINT_NAME="Ask Red Hat Orchestrated Blueprint"
+BLUEPRINT_DESCRIPTION="Red Hat knowledge with intelligent routing and feedback loop"
+if [ "$ASK_REDHAT_ENABLED" == "false" ]; then
+  ORCH_NAME="Hub-Only Cluster Router"
+  BLUEPRINT_NAME="Hub Cluster Investigation Blueprint"
+  BLUEPRINT_DESCRIPTION="Live OpenShift cluster investigation with approval-gated remediation"
 fi
 
 # Shared by the registered orchestrator resource and the blueprint node. Ask
@@ -281,6 +316,25 @@ EOF
 )
 fi
 
+if [ "$ASK_REDHAT_ENABLED" == "false" ]; then
+  ORCHESTRATOR_SYSTEM_MESSAGE=$(cat <<EOF
+You are an OpenShift cluster investigation router. Delegate live cluster inspection and troubleshooting to ${HUB_ADAPTER_AGENT_NAME}, then finalize.
+
+AVAILABLE AGENTS:
+- ${HUB_ADAPTER_AGENT_NAME}: live OpenShift cluster investigation via the hub adapter (health, resources, pods, logs, configuration).
+
+ROUTING:
+- For live cluster inspection or troubleshooting, delegate to ${HUB_ADAPTER_AGENT_NAME}. Determine the target cluster from the user's question. When delegating, you MUST set the "data" parameter with the routing header, spelled EXACTLY "${HUB_ADAPTER_TARGET_HEADER}" (hyphens, this exact casing, never underscores):
+  data={"headers": {"${HUB_ADAPTER_TARGET_HEADER}": "<cluster-id>"}}
+${HUB_ADAPTER_CLUSTER_RULE}
+- ${HUB_ADAPTER_AGENT_NAME} analyzes first and changes nothing until a human approves the proposed remediation; that approval is collected outside your turn. Report the analysis, the remediation outcome (executed and verified, or rejected), and never claim a change was made unless the agent reported it.
+- No documentation specialist is configured. For general product or documentation questions, state that limitation; do not invent an agent or claim documentation-backed results.
+
+Synthesize the agent's observed results into one answer. Do not claim to have inspected a cluster unless the agent reported those observations.
+EOF
+)
+fi
+
 # Orchestrator LLM provider: "openai" (LiteLLM/MaaS, needs LITELLM_API_KEY) or
 # "vertex" (Gemini on Vertex via the google_genai element). Vertex is
 # recommended: gpt-oss served over the MaaS returns "harmony" tool calls whose
@@ -300,7 +354,11 @@ echo "========================================="
 echo "MAS API: $MAS_API_URL"
 echo "Cluster: $CLUSTER_DOMAIN"
 echo "Blueprint Type: $BLUEPRINT_TYPE"
-echo "Ask Red Hat A2A: $ASK_REDHAT_NODE_URL"
+if [ "$ASK_REDHAT_ENABLED" == "true" ]; then
+  echo "Ask Red Hat A2A: $ASK_REDHAT_NODE_URL"
+else
+  echo "Ask Red Hat: disabled (hub-only blueprint)"
+fi
 if [ "$HUB_ADAPTER_ENABLED" == "true" ]; then
   echo "Hub Adapter A2A: $HUB_ADAPTER_A2A_URL (agent: ${HUB_ADAPTER_AGENT_NAME}, header: ${HUB_ADAPTER_TARGET_HEADER})"
   if [ -n "$HUB_ADAPTER_CLUSTERS" ]; then
@@ -418,11 +476,12 @@ if [ "$IS_MULTI_CLUSTER" == "true" ] && [ "$DRY_RUN" != "true" ]; then
   echo "1b. Registering Orchestrator Node..."
   ORCH_PAYLOAD=$(jq -n \
     --arg llm "$LLM_RID" \
+    --arg name "$ORCH_NAME" \
     --arg system_message "$ORCHESTRATOR_SYSTEM_MESSAGE" \
     '{
       "category": "nodes",
       "type": "orchestrator_node",
-      "name": "Multi-Cluster Router",
+      "name": $name,
       "config": {
         "type": "orchestrator_node",
         "llm": $llm,
@@ -435,7 +494,7 @@ if [ "$IS_MULTI_CLUSTER" == "true" ] && [ "$DRY_RUN" != "true" ]; then
   if [ -z "$ORCH_RID" ]; then
     ORCH_RID=$(mas_api_curl -sS "${MAS_API_URL}/api/resources/resources.list?category=nodes" \
       -H "Authorization: Bearer ${MAS_TOKEN}" \
-      | jq -r '.resources[]? | select(.name == "Multi-Cluster Router") | .rid' | head -1)
+      | jq -r --arg name "$ORCH_NAME" '.resources[]? | select(.name == $name) | .rid' | head -1)
   fi
   echo "   ✅ Orchestrator RID: $ORCH_RID"
 
@@ -470,42 +529,70 @@ elif [ "$IS_MULTI_CLUSTER" == "true" ]; then
   echo "   (dry run: placeholder RIDs for LLM, orchestrator, router condition)"
 fi
 
-# Register Ask Red Hat for both blueprint types. The empty bearer_token leaves
+# Register Ask Red Hat only when included. The empty bearer_token leaves
 # authentication to the MAS execution context instead of storing a static token.
-echo ""
-if [ "$DRY_RUN" == "true" ]; then
-  ASK_REDHAT_RID="dryrun-ask-red-hat-rid"
-  echo "1d. (dry run) Ask Red Hat A2A Agent RID: $ASK_REDHAT_RID"
-  if [ -n "$ASK_REDHAT_EGRESS_URL" ]; then
-    echo "   (dry run) would route Ask Red Hat through the egress gateway $ASK_REDHAT_EGRESS_URL"
-  fi
-else
-  echo "1d. Registering Ask Red Hat A2A Agent Node..."
-  if [ -n "$ASK_REDHAT_EGRESS_URL" ]; then
-    echo "   Routing through the egress gateway: $ASK_REDHAT_EGRESS_URL"
-  fi
-  ASK_REDHAT_PAYLOAD=$(jq -n \
-    --arg base_url "$ASK_REDHAT_NODE_URL" \
-    '{
-      "category": "nodes",
-      "type": "a2a_agent_node",
-      "name": "Ask Red Hat",
-      "config": {
+if [ "$ASK_REDHAT_ENABLED" == "true" ]; then
+  echo ""
+  if [ "$DRY_RUN" == "true" ]; then
+    ASK_REDHAT_RID="dryrun-ask-red-hat-rid"
+    echo "1d. (dry run) Ask Red Hat A2A Agent RID: $ASK_REDHAT_RID"
+    if [ -n "$ASK_REDHAT_EGRESS_URL" ]; then
+      echo "   (dry run) would route Ask Red Hat through the egress gateway $ASK_REDHAT_EGRESS_URL"
+    fi
+  else
+    echo "1d. Registering Ask Red Hat A2A Agent Node..."
+    if [ -n "$ASK_REDHAT_EGRESS_URL" ]; then
+      echo "   Routing through the egress gateway: $ASK_REDHAT_EGRESS_URL"
+    fi
+    ASK_REDHAT_PAYLOAD=$(jq -n \
+      --arg base_url "$ASK_REDHAT_NODE_URL" \
+      '{
+        "category": "nodes",
         "type": "a2a_agent_node",
-        "base_url": $base_url,
-        "bearer_token": "",
-        "verify_ssl": true
-      }
-    }')
-  ASK_REDHAT_RESPONSE=$(mas_api_upsert_resource "$ASK_REDHAT_PAYLOAD")
+        "name": "Ask Red Hat",
+        "config": {
+          "type": "a2a_agent_node",
+          "base_url": $base_url,
+          "bearer_token": "",
+          "verify_ssl": true
+        }
+      }')
+    ASK_REDHAT_RESPONSE=$(mas_api_upsert_resource "$ASK_REDHAT_PAYLOAD")
 
-  ASK_REDHAT_RID=$(echo "$ASK_REDHAT_RESPONSE" | jq -r '.rid // empty')
-  if [ -z "$ASK_REDHAT_RID" ]; then
-    ASK_REDHAT_RID=$(mas_api_curl -sS "${MAS_API_URL}/api/resources/resources.list?category=nodes" \
-      -H "Authorization: Bearer ${MAS_TOKEN}" \
-      | jq -r '.resources[]? | select(.name == "Ask Red Hat") | .rid' | head -1)
+    ASK_REDHAT_RID=$(echo "$ASK_REDHAT_RESPONSE" | jq -r '.rid // empty')
+    if [ -z "$ASK_REDHAT_RID" ]; then
+      ASK_REDHAT_RID=$(mas_api_curl -sS "${MAS_API_URL}/api/resources/resources.list?category=nodes" \
+        -H "Authorization: Bearer ${MAS_TOKEN}" \
+        | jq -r '.resources[]? | select(.name == "Ask Red Hat") | .rid' | head -1)
+    fi
+    echo "   ✅ Ask Red Hat A2A Agent RID: $ASK_REDHAT_RID"
   fi
-  echo "   ✅ Ask Red Hat A2A Agent RID: $ASK_REDHAT_RID"
+fi
+
+ASK_REDHAT_NODE=""
+ASK_REDHAT_PLAN=""
+ASK_REDHAT_BRANCH=""
+ASK_REDHAT_AFTER=""
+if [ "$ASK_REDHAT_ENABLED" == "true" ]; then
+  ASK_REDHAT_NODE="  - rid: ${ASK_REDHAT_RID}
+    name: Ask Red Hat
+    type: a2a_agent_node
+    config:
+      type: a2a_agent_node
+      base_url: \"${ASK_REDHAT_NODE_URL}\"
+      # Empty uses the token from the MAS execution context; no static token is stored.
+      bearer_token: \"\"
+      verify_ssl: true
+
+"
+  ASK_REDHAT_PLAN="  - uid: ask_red_hat
+    node: ${ASK_REDHAT_RID}
+
+"
+  ASK_REDHAT_BRANCH="      ask_red_hat: ask_red_hat
+"
+  ASK_REDHAT_AFTER="      - ask_red_hat
+"
 fi
 
 # 1f. Hub-adapter investigation node (Task B; see the header comment). Only
@@ -708,9 +795,9 @@ elif [ "$IS_MULTI_CLUSTER" == "true" ]; then
   echo "Creating multi-cluster blueprint..."
 
   cat > /tmp/mas-blueprint.yaml <<EOF
-description: Red Hat knowledge with intelligent routing and feedback loop
+description: ${BLUEPRINT_DESCRIPTION}
 
-name: Ask Red Hat Orchestrated Blueprint
+name: ${BLUEPRINT_NAME}
 
 conditions:
   # External ref to the saved router_direct condition (registered in step 1b2),
@@ -732,7 +819,7 @@ nodes:
 ${HITL_GATE_NODE}
 ${HUB_ADAPTER_NODE}
   - rid: ${ORCH_RID}
-    name: Multi-Cluster Router
+    name: ${ORCH_NAME}
     type: orchestrator_node
     config:
       type: orchestrator_node
@@ -746,17 +833,7 @@ ${HUB_ADAPTER_NODE}
       system_message: |
 $(printf '%s\n' "$ORCHESTRATOR_SYSTEM_MESSAGE" | sed 's/^/        /')
 
-  - rid: ${ASK_REDHAT_RID}
-    name: Ask Red Hat
-    type: a2a_agent_node
-    config:
-      type: a2a_agent_node
-      base_url: "${ASK_REDHAT_NODE_URL}"
-      # Empty uses the token from the MAS execution context; no static token is stored.
-      bearer_token: ""
-      verify_ssl: true
-
-  - rid: final_answer_end
+${ASK_REDHAT_NODE}  - rid: final_answer_end
     name: Final Answer
     type: final_answer_node
     config:
@@ -771,17 +848,12 @@ ${HITL_GATE_PLAN}
   - uid: orchestrate
     after:
       - ${ORCHESTRATE_FIRST_AFTER}
-      - ask_red_hat
-${HUB_ADAPTER_AFTER}    node: ${ORCH_RID}
+${ASK_REDHAT_AFTER}${HUB_ADAPTER_AFTER}    node: ${ORCH_RID}
     exit_condition: ${COND_RID}
     branches:
-      ask_red_hat: ask_red_hat
-${HUB_ADAPTER_BRANCH}      finalize: finalize
+${ASK_REDHAT_BRANCH}${HUB_ADAPTER_BRANCH}      finalize: finalize
 
-  - uid: ask_red_hat
-    node: ${ASK_REDHAT_RID}
-
-${HUB_ADAPTER_PLAN}  - uid: finalize
+${ASK_REDHAT_PLAN}${HUB_ADAPTER_PLAN}  - uid: finalize
     node: final_answer_end
 EOF
 
@@ -839,28 +911,14 @@ if [ "$IS_MULTI_CLUSTER" == "true" ]; then
   echo "  - LLM RID: $LLM_RID"
   echo "  - Orchestrator RID: $ORCH_RID"
 fi
-echo "  - Ask Red Hat A2A Agent RID: $ASK_REDHAT_RID"
+if [ "$ASK_REDHAT_ENABLED" == "true" ]; then
+  echo "  - Ask Red Hat A2A Agent RID: $ASK_REDHAT_RID"
+fi
 if [ "$HUB_ADAPTER_ENABLED" == "true" ]; then
   echo "  - ${HUB_ADAPTER_AGENT_NAME} A2A Agent RID: $HUB_ADAPTER_RID"
 fi
 echo ""
-echo "Next: Update variants/standalone/values-standalone.yaml:"
-echo ""
-echo "    mao-a2a:"
-echo "      overrides:"
-echo "        - name: a2a.enabled"
-echo "          value: \"true\""
-echo "        - name: a2a.blueprintId"
-echo "          value: \"${BLUEPRINT_ID}\""
-echo "        - name: a2a.publicBaseUrl"
-echo "          value: \"https://mas-a2a-mao.apps.${CLUSTER_DOMAIN}\""
-echo "        - name: a2a.allowedPrincipals"
-echo "          value: '[\"<your-principal-sub>\"]'  # e.g., Red Hat SSO 'sub' claim or 'dev' for testing"
-echo "        - name: route.enabled"
-echo "          value: \"true\""
-echo ""
-echo "Note: route.host and identity.providerMode are optional."
-echo "  - route.host auto-derives from global.clusterBaseDomain"
-echo "  - identity.oidcIssuers in values-standalone.yaml configures multi-issuer OIDC"
-echo "  - For dev/testing, you can use: identity.providerMode=dev and allowedPrincipals=[\"dev\"]"
-echo ""
+echo "Next: verify the saved blueprint resolves, then follow"
+echo "docs/FRESH_CLUSTER_DEPLOYMENT.md for the guarded A2A activation."
+echo "Set a2a.blueprintId to this ID and a2a.allowedPrincipals[0] to ACME's verified token sub."
+echo "Keep the development management API private and inbound A2A authentication enabled."

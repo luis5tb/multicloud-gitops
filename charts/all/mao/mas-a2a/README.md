@@ -89,6 +89,23 @@ replacement: a `hub_investigate` plan step and an `a2a_agent_node`
   placeholder resource RIDs) without touching the MAS API — use it to
   review the blueprint before the G3 cutover re-pins `a2a.blueprintId`.
 
+To create a **Hub-only** blueprint without the Ask Red Hat dependency, set
+`HUB_ADAPTER_A2A_URL` as above and run:
+
+```bash
+./setup-mas-blueprint.sh --dry-run --without-ask-redhat multi-cluster
+./setup-mas-blueprint.sh --without-ask-redhat multi-cluster
+```
+
+The opt-out skips Ask Red Hat inventory registration as well as its node,
+plan step, routing branch, dependency, and prompt references. It keeps TLS
+verification, execution-context credentials, target-header routing, and the
+hub's approval gate. It uses a separately named orchestrator resource, so it
+does not overwrite the default router's prompt. Existing inventory and
+blueprints are not deleted, and the deployed egress gateway is unchanged.
+The flag requires an orchestrated blueprint and a non-empty hub URL; it is
+not supported with `simple`. Omitting the flag retains the existing behavior.
+
 The allow-list matches the validated JWT `user_id` or `sub` claim exactly. For
 the Keycloak validator, the subject is normally the opaque Keycloak user `sub`,
 not a username, group, or email address. For a Red Hat SSO
