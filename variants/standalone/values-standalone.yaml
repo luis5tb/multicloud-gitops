@@ -166,7 +166,7 @@ clusterGroup:
         # tested break-glass kubeconfig and the OIDC preflight are complete.
         # See docs/FRESH_CLUSTER_DEPLOYMENT.md for the staged cutover.
         - name: openshiftOIDC.enabled
-          value: "false"
+          value: "true"
         # Hub-as-spoke: the hub cluster is its own investigation target, so
         # its (already chart-managed) Authentication must ALSO trust the
         # per-spoke U audience -- do NOT apply the runbook's spoke-adapted
@@ -897,9 +897,9 @@ clusterGroup:
         # Fresh cluster: activate only after saving a blueprint in THIS MAS
         # inventory and discovering THIS realm's ACME subject (runbook step 6).
         - name: a2a.enabled
-          value: "false"
+          value: "true"
         - name: a2a.blueprintId
-          value: ""
+          value: "93f1c8f7-eb50-4a91-8268-be7e920ca901"
         # Must match the route host OpenShift generates for this Service.
         # With route.host unset, the host derives from the generated route
         # name (<release>-<chart>-<ns>): mao-a2a-mas-a2a-mao.apps...
@@ -924,8 +924,8 @@ clusterGroup:
         # recreated; re-fetch after a realm re-import.
         #
         # No principals are pre-authorized. After minting Token A, add:
-        # - name: a2a.allowedPrincipals[0]
-        #   value: "<validated ACME token sub from this realm>"
+        - name: a2a.allowedPrincipals[0]
+          value: "8fd993cf-c328-415a-95fd-8629c113ada7"
         - name: route.enabled
           value: "true"
         # - name: route.host
