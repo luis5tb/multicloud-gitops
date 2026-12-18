@@ -598,9 +598,9 @@ def test_lightspeed_hub_execution_dependencies_fail_closed():
 def test_standalone_variant_enables_a_consistent_scoped_execution_path():
     """Greenfield: one values file enables Keycloak, Praxis and Hub together.
 
-    The lab grants write access only on the remote target (mario-ipi), so
-    the hub chart must not render spoke writer bindings, and ACME's token
-    debug/override must be off once its account may approve and write.
+    The single-cluster lab starts without workload writer bindings. Enable
+    hub/remediation-e2e explicitly after the bootstrap gates; ACME's token debug
+    and override must stay off because its account can approve executions.
     """
     variant = yaml.safe_load(VARIANT.read_text())
     applications = variant["clusterGroup"]["applications"]

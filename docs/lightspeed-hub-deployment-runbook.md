@@ -1,5 +1,13 @@
 # Lightspeed-hub deployment runbook (greenfield, everything on)
 
+> **Reference two-cluster topology, not the current standalone defaults.**
+> For a fresh `ocp-virt` installation use [Fresh cluster deployment](FRESH_CLUSTER_DEPLOYMENT.md).
+> The current variant has only target `hub`, starts with native OpenShift OIDC
+> and inbound MAS A2A disabled, and has no pre-existing blueprint/principal IDs.
+> Do not copy this document's old domains, `mario-ipi` settings, live UUIDs, or
+> all-at-once activation over that safe bootstrap.
+
+
 This is the **fresh-cluster** end-to-end runbook for the Task B
 investigation backend: the hub A2A adapter
 (`charts/all/lightspeed-hub`, source in the

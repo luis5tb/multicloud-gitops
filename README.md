@@ -42,6 +42,13 @@ for prerequisites, configuration, readiness checks, and a VM smoke test.
 
 ## Deployment
 
+**Fresh single-cluster install on this branch:** follow
+[Fresh cluster deployment](docs/FRESH_CLUSTER_DEPLOYMENT.md). It covers the
+configured API endpoint, safe OAuth-to-OIDC cutover, break-glass access, MAS
+blueprint/principal discovery, scoped remediation, and VM readiness. The older
+walkthrough below contains historical OLS/two-cluster steps; do not use those
+as the installation sequence for `ocp-virt`.
+
 Deploy from whatever branch carries this pattern's commits in your fork/remote
 (the steps below call it `<your-branch>`).
 

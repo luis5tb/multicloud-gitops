@@ -10,7 +10,7 @@
 # clusterBaseDomain empty and edit nothing here at all. Any derived value is still
 # explicitly overridable in the per-app overrides below.
 global:
-  clusterBaseDomain: bm-cluster.e2e.bos.redhat.com
+  clusterBaseDomain: ocp.gxndn.sandbox393.opentlc.com
   # Keycloak realm the issuer URLs derive from; must equal the keycloak-oidc
   # Application's keycloak.realm override below (default rca).
   keycloakRealm: rca
@@ -162,8 +162,11 @@ clusterGroup:
         # locks out console AND CLI login cluster-wide with
         # ExternalOIDCControllerDegraded (this has happened -- recovery
         # command is in that README too).
+        # Fresh-cluster bootstrap: preserve existing console/oc login until a
+        # tested break-glass kubeconfig and the OIDC preflight are complete.
+        # See docs/FRESH_CLUSTER_DEPLOYMENT.md for the staged cutover.
         - name: openshiftOIDC.enabled
-          value: "true"
+          value: "false"
         # Hub-as-spoke: the hub cluster is its own investigation target, so
         # its (already chart-managed) Authentication must ALSO trust the
         # per-spoke U audience -- do NOT apply the runbook's spoke-adapted
@@ -321,12 +324,10 @@ clusterGroup:
           value: secret/data/global/praxis-spoke-gateway
         # One entry per registered spoke, matching each spoke gateway's
         # exchangeAudience. The hub cluster doubles as its own spoke
-        # ("hub"): its U-audience is praxis-spoke-hub; mario-ipi is the
-        # second registered spoke:
+        # ("hub"): its U-audience is praxis-spoke-hub. This deployment has
+        # no separate remote spoke.
         - name: keycloak.spokeGatewayExchanger.spokeAudiences[0]
           value: praxis-spoke-hub
-        - name: keycloak.spokeGatewayExchanger.spokeAudiences[1]
-          value: praxis-spoke-mario-ipi
         # Keycloak prerequisites for the adapter's H->R exchange in the
         # hub-gateway chain below (charts/all/lightspeed-hub
         # adapter.keycloak.clientId). Requires a
@@ -383,8 +384,9 @@ clusterGroup:
         # praxis-spoke-gateway) stays separate from R_exec (aud
         # praxis-spoke-gateway-exec). Lab scope: ACME's service
         # account is a SHARED principal that both starts and approves runs;
-        # it may write only on mario-ipi (namespace payments, bound on that
-        # spoke). A fresh realm import creates everything below; an
+        # its writer role targets hub, but no workload write RBAC is granted
+        # until the explicit remediation-e2e namespace opt-in in the runbook.
+        # A fresh realm import creates everything below; an
         # already-imported realm needs scripts/remediation/
         # keycloak_execution_brownfield.py first (see
         # docs/A2A_REMEDIATION_BROWNFIELD.md).
@@ -398,15 +400,13 @@ clusterGroup:
         # (render guard); remediation.spokeAudiences below limits writer.
         - name: keycloak.spokeGatewayExecExchanger.spokeAudiences[0]
           value: praxis-spoke-hub
-        - name: keycloak.spokeGatewayExecExchanger.spokeAudiences[1]
-          value: praxis-spoke-mario-ipi
         # Dedicated group receiving agenticrun-approver (hub) and writer
         # (only the spokes listed next). The normal acme-agent-rca group
         # stays creator/reader-only.
         - name: keycloak.exchangeRoles.remediation.groups[0]
-          value: acme-remediation-mario-ipi
+          value: acme-remediation-hub
         - name: keycloak.exchangeRoles.remediation.spokeAudiences[0]
-          value: praxis-spoke-mario-ipi
+          value: praxis-spoke-hub
         # Shared-principal opt-in: ACME's own service account joins the
         # remediation group, so ACME can approve and remediate. Approval is
         # not attributable to a person; restrict who can reach ACME's UI.
@@ -433,10 +433,9 @@ clusterGroup:
           jsonPointers:
             - /spec/template/metadata/annotations/ca-bundle-sync-sha256
       overrides:
-        # Public, policy-enforcing A2A gateway. It currently fronts no
-        # backend (the OpenShift Lightspeed investigation backend was
-        # removed -- see PLAN-lightspeed-hub-migration.md Task A); a future
-        # backend will be registered behind it in Task B.
+        # Public, policy-enforcing A2A front door for the lightspeed-hub
+        # adapter. Keep this Route enabled for MAS agent-card discovery and
+        # delegations; only ACME's UI and the dev management API stay private.
         - name: route.enabled
           value: "true"
         # route.host derives from global.clusterBaseDomain
@@ -497,9 +496,10 @@ clusterGroup:
         #   -o jsonpath='{.spec.template.spec.containers[?(@.name=="dns")].image}'
         - name: dnsIPv4Only.image
           value: "quay.io/openshift-release-dev/ocp-v4.0-art-dev@sha256:2168f78e98dee245b93011b4af41970f4e2e64ae46ece6ce7742dc3c2a0cd1cd"
-        # This cluster's (bm-cluster) service network IS the universal
-        # OpenShift default, so dns-default is 172.30.0.10 (verified live:
-        # `oc get svc dns-default -n openshift-dns`). A wrong value here
+        # Bootstrap assumption: verify this cluster's DNS Service IP before
+        # install, and use its dns-default image above (runbook step 1).
+        # 172.30.0.10 is the common default, NOT a live-verified value here.
+        # A wrong value here
         # silently NXDOMAINs every in-cluster lookup from the dnsIPv4Only
         # sidecar (observed live on the previous cluster: it broke the
         # Praxis->lightspeed-hub upstream with "Name does not resolve", not
@@ -511,7 +511,7 @@ clusterGroup:
         - name: dnsIPv4Only.clusterDnsIP
           value: "172.30.0.10"
         - name: dnsIPv4Only.extraSearches[0]
-          value: bm-cluster.e2e.bos.redhat.com
+          value: ocp.gxndn.sandbox393.opentlc.com
         # No agent-card overrides: Praxis has no card of its own; with
         # a2aUpstream enabled (below) it routes discovery to the
         # lightspeed-hub adapter's own card (see the chart README "Agent
@@ -537,12 +537,11 @@ clusterGroup:
         # charts/all/praxis-proxy/README.md "Spoke gateways (B1,
         # proposed)" for the remaining live-cluster items). The hub
         # cluster doubles as its own spoke ("hub"): the remote API is the
-        # hub's own API server. A second spoke, mario-ipi, is registered
-        # below (its key MUST stay identical to lightspeed-hub's
-        # adapter.allowedTargets, the admissionPolicy allowTargets and
-        # the MAS blueprint's HUB_ADAPTER_CLUSTERS):
+        # hub's own API server. Keep this one-target set aligned with
+        # lightspeed-hub's adapter.allowedTargets, admissionPolicy allowTargets
+        # and the MAS blueprint's HUB_ADAPTER_CLUSTERS=hub.
         - name: spokeGateways.hub.remoteAPIServer
-          value: https://api.bm-cluster.e2e.bos.redhat.com:6443
+          value: https://api.ocp.gxndn.sandbox393.opentlc.com:6443
         - name: spokeGateways.hub.exchangeAudience
           value: praxis-spoke-hub
         # Secret in the praxis-proxy namespace holding the hub API
@@ -551,16 +550,6 @@ clusterGroup:
         # runbook A4); never commit the real CA to this repo.
         - name: spokeGateways.hub.remoteCACert.secretName
           value: praxis-spoke-hub-api-ca
-        - name: spokeGateways.mario-ipi.remoteAPIServer
-          value: https://api.mario-ipi.e2e.bos.redhat.com:6443
-        - name: spokeGateways.mario-ipi.exchangeAudience
-          value: praxis-spoke-mario-ipi
-        # Secret in the praxis-proxy namespace holding the mario-ipi API
-        # server's CA bundle (key ca.crt) -- created manually from that
-        # spoke's kubeconfig certificate-authority-data (runbook A4a);
-        # never commit the real CA to this repo.
-        - name: spokeGateways.mario-ipi.remoteCACert.secretName
-          value: praxis-spoke-mario-ipi-api-ca
         # Shared cross-spoke settings live in spokeGatewayConfig (NOT
         # under spokeGateways, which is purely per-spoke).
         # exchangeClient.clientId/secretName and the derived token URL
@@ -577,7 +566,7 @@ clusterGroup:
         # REMEDIATION EXECUTION GATEWAYS (ENABLED). Read gateways above remain
         # praxis-spoke-<key>; execution gets the distinct praxis-spoke-<key>-exec
         # Service and accepts only the R_exec audience. Writes still need a
-        # writer RoleBinding on the target spoke (only mario-ipi/payments).
+        # writer RoleBinding in the approved workload namespace (hub/remediation-e2e).
         - name: spokeGatewayConfig.execution.enabled
           value: "true"
         - name: spokeGatewayConfig.execution.exchangeClient.clientId
@@ -644,7 +633,7 @@ clusterGroup:
         #   export HUB_ADAPTER_AGENT_NAME="Hub Cluster Investigator"
         #   export HUB_ADAPTER_TARGET_HEADER="X-Hub-Cluster"
         #   #   ^ must equal a2aUpstream.targetHeader above
-        #   export HUB_ADAPTER_CLUSTERS="hub,mario-ipi"
+        #   export HUB_ADAPTER_CLUSTERS="hub"
         #   #   ^ closed list of target cluster names; must equal the
         #   #     spokeGateways keys above (and lightspeed-hub's
         #   #     adapter.allowedTargets). With it set, the orchestrator
@@ -709,7 +698,7 @@ clusterGroup:
         - name: a2a.remoteAgents[0].description
           value: "MAO workflow for Red Hat questions, including product/project/documentation guidance through Ask Red Hat. Use for all Red Hat-related requests; MAO selects the appropriate specialist(s)."
         - name: a2a.remoteAgents[0].endpoint
-          value: "https://mao-a2a-mas-a2a-mao.apps.bm-cluster.e2e.bos.redhat.com"
+          value: "https://mao-a2a-mas-a2a-mao.apps.ocp.gxndn.sandbox393.opentlc.com"
         # Allow 60s beyond the analysis for polling and returning the
         # final A2A response.
         - name: a2a.requestTimeout
@@ -753,8 +742,10 @@ clusterGroup:
         # accept SSO tokens, so enabling this would only produce 401s. The UI's
         # pasted-token override (auth.tokenOverride.enabled) stays available for
         # testing expiry and renewal.
+        # Shared service-account identity can approve remediation: keep the UI
+        # private and use a loopback port-forward until an access gate exists.
         - name: route.enabled
-          value: "true"
+          value: "false"
         # Allow the browser's A2A request to survive the long-running analysis.
         - name: route.timeout
           value: 22m
@@ -903,25 +894,12 @@ clusterGroup:
           value: "sha256:d59fce584e42e41e583dc75f3fa146ec8b1a9938eb3ecd225d818d041ba4d74e"
         - name: image.pullPolicy
           value: Always
-        # PHASE 2: Enable after creating blueprint and obtaining ACME's principal
+        # Fresh cluster: activate only after saving a blueprint in THIS MAS
+        # inventory and discovering THIS realm's ACME subject (runbook step 6).
         - name: a2a.enabled
-          value: "true"
-        # Blueprint re-saved 2026-10-22 (df782fdc-...): hardened the
-        # orchestrator prompt's X-OLS-Cluster spelling rule (the planning LLM
-        # had emitted X_OLS_Cluster -- underscores -- in 3 of 5 delegations,
-        # which Praxis fail-closes into HTTP 404), dropped the planning LLM
-        # to temperature 0, and set max_tokens 64000 (MAS defaults to 8192
-        # when unset). Superseded blueprints (7f2c9570-..., af00895e-...)
-        # were deleted from MAS inventory. See setup-mas-blueprint.sh's
-        # LIVE FINDING.
-        # NOTE: this pinned LIVE blueprint still contains its OLS
-        # investigation nodes -- the OLS source removal (Task A,
-        # PLAN-lightspeed-hub-migration.md) changes only what the blueprint
-        # SCRIPT emits; replacing the live blueprint is the separate runtime
-        # cutover (G3) in that plan.
+          value: "false"
         - name: a2a.blueprintId
-          #value: "bdf07d00-a104-47b1-99fb-47af1a7a8e04"
-          value: "186d47a6-b956-4c51-8546-5d40e3fe4e11"
+          value: ""
         # Must match the route host OpenShift generates for this Service.
         # With route.host unset, the host derives from the generated route
         # name (<release>-<chart>-<ns>): mao-a2a-mas-a2a-mao.apps...
@@ -930,7 +908,7 @@ clusterGroup:
         # via the mao-a2a route above, so publicBaseUrl must be the SAME
         # origin, not a differently-named route.)
         - name: a2a.publicBaseUrl
-          value: "https://mao-a2a-mas-a2a-mao.apps.bm-cluster.e2e.bos.redhat.com"
+          value: "https://mao-a2a-mas-a2a-mao.apps.ocp.gxndn.sandbox393.opentlc.com"
         # Must be a real list: the chart applies toJson so the app can JSON-decode
         # the A2A_ALLOWED_PRINCIPALS env var into a list. Use indexed keys (not a
         # JSON string) so the clusterGroup override builds an actual YAML list.
@@ -945,16 +923,13 @@ clusterGroup:
         # id is realm-import-specific and changes if the service account is
         # recreated; re-fetch after a realm re-import.
         #
-        - name: a2a.allowedPrincipals[0]
-          #value: "14a43a22-01f8-4fe3-81fd-f34cce3d745f"
-          #value: "409d044c-4119-430b-9ec8-9388d127210b"
-          #value: "94510bf9-b826-402b-a242-d4547e948d76"
-          #value: "bb366787-080c-4d98-b69e-2774e15855cb"
-          value: "bae292cb-d792-4bb1-a1b4-8e18fbaad924"
+        # No principals are pre-authorized. After minting Token A, add:
+        # - name: a2a.allowedPrincipals[0]
+        #   value: "<validated ACME token sub from this realm>"
         - name: route.enabled
           value: "true"
         # - name: route.host
-        #   value: "mas-a2a.apps.bm-cluster.e2e.bos.redhat.com"
+        #   value: "mas-a2a.apps.ocp.gxndn.sandbox393.opentlc.com"
         # Long-running delegations (lightspeed-hub investigations): the
         # chart default 300s stream cap made MAS end ACME's stream with "The
         # stream time limit was reached. Query the task for its current
@@ -979,9 +954,9 @@ clusterGroup:
         # SSO issuers were removed once external agents moved behind the
         # Praxis egress gateways (docs/EXTERNAL_IDP_EGRESS.md, Rollout).
         - name: identity.oidcIssuers[0].issuer_url
-          value: https://keycloak.apps.bm-cluster.e2e.bos.redhat.com/realms/rca
+          value: https://keycloak.apps.ocp.gxndn.sandbox393.opentlc.com/realms/rca
         - name: identity.oidcIssuers[0].jwks_url
-          value: https://keycloak.apps.bm-cluster.e2e.bos.redhat.com/realms/rca/protocol/openid-connect/certs
+          value: https://keycloak.apps.ocp.gxndn.sandbox393.opentlc.com/realms/rca/protocol/openid-connect/certs
         - name: identity.oidcIssuers[0].audience
           value: mas-a2a
         - name: identity.oidcIssuers[0].username_claim
@@ -998,8 +973,7 @@ clusterGroup:
         # Ask Red Hat request failed here before the worker ever ran).
         - name: identity.serviceCaTrust.enabled
           value: "true"
-      # PHASE 1: Dormant by default (a2a.enabled=false)
-      # See README.md "Phase 2: Enable MAS A2A Routing" for activation steps
+      # See docs/FRESH_CLUSTER_DEPLOYMENT.md for blueprint/principal activation.
     lightspeed-hub:
       name: lightspeed-hub
       namespace: lightspeed-hub
@@ -1124,11 +1098,9 @@ clusterGroup:
         # Fail-fast allow-list of target clusters (the adapter's
         # --allowed-targets; the unknown-target message is the model-facing
         # spelling guard). MUST stay identical to the spokeGateways keys
-        # (here: the hub cluster as its own spoke plus mario-ipi):
+        # (here: the hub cluster as its only spoke):
         - name: adapter.allowedTargets[0]
           value: hub
-        - name: adapter.allowedTargets[1]
-          value: mario-ipi
         # Token H's AUDIENCE-SCOPED role group (keycloak-oidc exchangeRoles:
         # H carries only "lightspeed-hub-a2a:agenticrun-creator", mapped to
         # Group keycloak:lightspeed-hub-a2a:agenticrun-creator). Was
@@ -1140,8 +1112,6 @@ clusterGroup:
         # allowed targetCluster names):
         - name: admissionPolicy.allowTargets.keycloak\:lightspeed-hub-a2a\:agenticrun-creator[0]
           value: hub
-        - name: admissionPolicy.allowTargets.keycloak\:lightspeed-hub-a2a\:agenticrun-creator[1]
-          value: mario-ipi
         # "Only the configured group can create AgenticRuns": the group bound
         # to a Role granting create on agenticruns in the run namespace. The
         # admission policy above additionally restricts WHICH targetCluster:
@@ -1165,9 +1135,10 @@ clusterGroup:
         # workloads as any ServiceAccount and mount its Secrets (similar to
         # Kubernetes edit). Keep privileged SAs out or add admission policy.
         # For a separate spoke, create the RoleBindings on that spoke cluster.
-        # Lab target is mario-ipi/payments: its writer RoleBinding is applied
-        # ON mario-ipi (scripts/remediation/spoke-writer-rbac.sh), so
-        # spokeExecutorRBAC stays disabled here (no hub write grants).
+        # Single-cluster lab target is hub/remediation-e2e. Writer bindings stay
+        # disabled at bootstrap; create remediation-e2e and explicitly enable the
+        # following three overrides only after the OIDC/read-only gates pass.
+        # Never grant writers access to pattern/system namespaces.
         - name: adapter.hubRunApproversGroup
           value: keycloak:lightspeed-hub-a2a:agenticrun-approver
         # - name: spokeExecutorRBAC.enabled
@@ -1175,7 +1146,7 @@ clusterGroup:
         # - name: spokeExecutorRBAC.groups[0]
         #   value: keycloak:praxis-spoke-hub:writer
         # - name: spokeExecutorRBAC.namespaces[0]
-        #   value: payments
+        #   value: remediation-e2e
         # Cross-chart contract (request leg): adapter.targetHeader must equal
         # praxis-proxy's a2aUpstream.targetHeader (X-Hub-Cluster default
         # both sides); adapter.hubAudience must equal keycloak-oidc's
